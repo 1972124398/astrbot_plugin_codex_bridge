@@ -41,7 +41,9 @@ class JobStore:
             if "target_json" not in columns:
                 self.db.execute("ALTER TABLE jobs ADD COLUMN target_json TEXT")
             if "source" not in columns:
-                self.db.execute("ALTER TABLE jobs ADD COLUMN source TEXT NOT NULL DEFAULT 'user'")
+                self.db.execute(
+                    "ALTER TABLE jobs ADD COLUMN source TEXT NOT NULL DEFAULT 'user'"
+                )
             if "owned" not in columns:
                 self.db.execute(
                     "ALTER TABLE jobs ADD COLUMN owned INTEGER NOT NULL DEFAULT 0"
@@ -54,6 +56,14 @@ class JobStore:
             if "next_delivery" not in columns:
                 self.db.execute(
                     "ALTER TABLE jobs ADD COLUMN next_delivery REAL NOT NULL DEFAULT 0"
+                )
+            if "artifacts" not in columns:
+                self.db.execute(
+                    "ALTER TABLE jobs ADD COLUMN artifacts TEXT NOT NULL DEFAULT '[]'"
+                )
+            if "device" not in columns:
+                self.db.execute(
+                    "ALTER TABLE jobs ADD COLUMN device TEXT NOT NULL DEFAULT ''"
                 )
             self.db.execute(
                 "CREATE TABLE IF NOT EXISTS owned_threads(id TEXT PRIMARY KEY)"
@@ -79,25 +89,30 @@ class JobStore:
         host_id="local",
         target=None,
         source="user",
+        job_id=None,
+        device="",
+        state="queued",
     ):
-        job_id = uuid.uuid4().hex[:12]
+        job_id = job_id or uuid.uuid4().hex[:12]
         with self.db:
             self.db.execute(
-                """INSERT INTO jobs(id,prompt,cwd,thread_id,run_at,state,created,reply_to,delivery,owned,host_id,target_json,source)
-                VALUES(?,?,?,?,?,'queued',?,?,?,?,?,?,?)""",
+                """INSERT INTO jobs(id,prompt,cwd,thread_id,run_at,state,created,reply_to,delivery,owned,host_id,target_json,source,device)
+                VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                 (
                     job_id,
                     prompt,
                     str(cwd),
                     thread_id,
                     run_at,
+                    state,
                     time.time(),
                     reply_to,
-                    "pending" if reply_to else None,
+                    "pending" if reply_to or source == "cloud" else None,
                     int(thread_id is None),
                     host_id,
                     json.dumps(target) if target else None,
                     source,
+                    device,
                 ),
             )
         return job_id
@@ -106,7 +121,7 @@ class JobStore:
         with self.db:
             row = self.db.execute(
                 """SELECT * FROM jobs
-                WHERE delivery='pending' AND state NOT IN ('queued','running','dispatched')
+                WHERE delivery='pending' AND state NOT IN ('queued','running','dispatched','remote_queued','remote_running')
                 AND source!='self_amusement'
                 AND next_delivery<=? ORDER BY created LIMIT 1""",
                 (time.time(),),
@@ -139,11 +154,11 @@ class JobStore:
         with self.db:
             self.db.execute(
                 "INSERT OR IGNORE INTO owned_threads SELECT thread_id FROM jobs "
-                "WHERE reply_to=? AND owned=1 AND thread_id IS NOT NULL",
+            "WHERE reply_to=? AND owned=1 AND source!='remote' AND thread_id IS NOT NULL",
                 (origin,),
             )
             self.db.execute(
-                "DELETE FROM jobs WHERE reply_to=? AND state NOT IN ('queued','running','dispatched')",
+                "DELETE FROM jobs WHERE reply_to=? AND state NOT IN ('queued','running','dispatched','remote_queued','remote_running')",
                 (origin,),
             )
 
@@ -165,7 +180,8 @@ class JobStore:
         return {
             r[0]
             for r in self.db.execute(
-                "SELECT id FROM owned_threads UNION SELECT thread_id FROM jobs WHERE owned=1 AND thread_id IS NOT NULL"
+                "SELECT id FROM owned_threads UNION SELECT thread_id FROM jobs "
+                "WHERE thread_id IS NOT NULL AND ((owned=1 AND source!='remote') OR source='cloud')"
             )
         }
 
@@ -180,6 +196,63 @@ class JobStore:
             dict(row)
             for row in self.db.execute("SELECT * FROM jobs WHERE state='dispatched'")
         ]
+
+    def recoverable_leisure(self):
+        return [
+            dict(row)
+            for row in self.db.execute(
+                "SELECT * FROM jobs WHERE source='self_amusement' AND owned=1 "
+                "AND thread_id IS NOT NULL AND state='unconfirmed' "
+                "AND created >= ? ORDER BY created DESC LIMIT 20",
+                (time.time() - 30 * 86400,),
+            )
+        ]
+
+    def complete_desktop(self, job, state, result, artifacts, thread_id=None):
+        with self.db:
+            self.db.execute(
+                """UPDATE jobs SET state=?,result=?,artifacts=?,thread_id=COALESCE(?,thread_id),
+                   delivery=CASE WHEN state='unconfirmed' AND reply_to IS NOT NULL
+                                 THEN 'pending' ELSE delivery END
+                   WHERE id=? AND state IN ('dispatched','unconfirmed','remote_queued','remote_running')""",
+                (
+                    state,
+                    result,
+                    json.dumps(artifacts, ensure_ascii=False),
+                    thread_id,
+                    job["id"],
+                ),
+            )
+
+    def update_remote(self, job_id, thread_id):
+        with self.db:
+            self.db.execute(
+                "UPDATE jobs SET state='remote_running',thread_id=COALESCE(?,thread_id) WHERE id=? AND source='remote' "
+                "AND state IN ('remote_queued','remote_running')",
+                (thread_id, job_id),
+            )
+
+    def pending_remote(self, now):
+        with self.db:
+            self.db.execute(
+                "UPDATE jobs SET state='unconfirmed',result=? WHERE state IN ('remote_queued','remote_running') AND created<?",
+                ("远程设备未在限期内返回结果，请在设备上核对。", now - 8 * 86400),
+            )
+        return [
+            dict(row)
+            for row in self.db.execute(
+                "SELECT * FROM jobs WHERE state='remote_queued' AND dispatched_at IS NULL "
+                "AND run_at<=? ORDER BY run_at LIMIT 16",
+                (now,),
+            )
+        ]
+
+    def mark_remote_published(self, job_id):
+        with self.db:
+            self.db.execute(
+                "UPDATE jobs SET dispatched_at=? WHERE id=?",
+                (time.time(), job_id),
+            )
 
     def dispatch(self, job_id, thread_id, host_id="local"):
         with self.db:
@@ -203,10 +276,16 @@ class JobStore:
                 )
         return dict(row) if row else None
 
-    def finish(self, job_id, state, result):
+    def finish(self, job_id, state, result, artifacts=None):
         with self.db:
             self.db.execute(
-                "UPDATE jobs SET state=?,result=? WHERE id=?", (state, result, job_id)
+                "UPDATE jobs SET state=?,result=?,artifacts=? WHERE id=?",
+                (
+                    state,
+                    result,
+                    json.dumps(artifacts or [], ensure_ascii=False),
+                    job_id,
+                ),
             )
 
     def record_turn(self, job_id, thread_id, turn_id):
