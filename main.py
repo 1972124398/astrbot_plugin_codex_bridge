@@ -916,13 +916,13 @@ class CodexBridge(Star):
 
     @filter.llm_tool(name="w1_codex_artifact")
     async def codex_artifact(
-        self, event: AstrMessageEvent, job_id: str, number: int = 1
+        self, event: AstrMessageEvent, job_id: str, number: int | float = 1
     ) -> str:
         """Send an actual file from a completed Codex job when the user asks for the work.
 
         Args:
             job_id(string): Job ID in this conversation, from w1_codex_job_status.
-            number(integer): Artifact number, starting at 1 in the status result.
+            number(number): Whole-number artifact index, starting at 1 in the status result.
         """
         if not self.is_operator(event) or event_kind(event) != "dialogue":
             return "请在管理员私聊中请求成果文件。"
@@ -933,9 +933,10 @@ class CodexBridge(Star):
             or job["state"] != "completed"
         ):
             return "本会话未找到这项已完成的任务。"
-        selected = attachment(
-            self.data_dir, job_id, json.loads(job["artifacts"]), number
-        )
+        files = json.loads(job["artifacts"])
+        if type(number) not in (int, float) or number not in range(1, len(files) + 1):
+            return "请填写成果列表中的整数序号。"
+        selected = attachment(self.data_dir, job_id, files, int(number))
         if not selected:
             return "该成果文件在 AstrBot 上不可用。"
         name, path = selected

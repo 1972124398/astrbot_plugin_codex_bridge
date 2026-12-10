@@ -785,7 +785,10 @@ class PluginTests(unittest.IsolatedAsyncioTestCase):
         await self.plugin.codex_artifact(self.event, job_id)
         self.plugin.context.send_message.assert_not_awaited()
         self.event.unified_msg_origin = reply["reply_to"]
-        self.assertIn("index.html", await self.plugin.codex_artifact(self.event, job_id))
+        for invalid in (True, 0, 1.5, 2):
+            self.assertIn("整数序号", await self.plugin.codex_artifact(self.event, job_id, invalid))
+        self.plugin.context.send_message.assert_not_awaited()
+        self.assertIn("index.html", await self.plugin.codex_artifact(self.event, job_id, 1.0))
         self.plugin.context.send_message.assert_awaited_once()
 
     async def test_administrator_private_only_and_pair_scope(self):
