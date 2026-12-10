@@ -4,6 +4,8 @@
 
 [安装与部署](docs/DEPLOYMENT.md) · [配置说明](docs/CONFIGURATION.md) · [工具与 API](docs/INTEGRATION.md) · [更新记录](CHANGELOG.md)
 
+在管理员私聊可通过 AstrBot Agent 查看各台 Codex 设备、指定派发任务、查询本会话的近期成果并取回文件。远程设备接入方法见[云中继](docs/CLOUD_RELAY.md)。
+
 ## 两边怎样交接
 
 **AstrBot → Codex**：任务附带来源说明，表明这是 AstrBot 代表用户转交的原话或整理后的任务。正文单独保留，Codex 负责执行，把进度、结果和需要确认的事项交回 AstrBot。

@@ -26,9 +26,9 @@ class CloudOutbox:
             );
         """)
 
-    def stage(self, event_id, facts):
+    def stage(self, event_id, facts, topic=TOPIC):
         body = json.dumps(
-            {"event_id": event_id, "topic": TOPIC, "payload": facts},
+            {"event_id": event_id, "topic": topic, "payload": facts},
             ensure_ascii=False,
             allow_nan=False,
             separators=(",", ":"),
@@ -76,9 +76,11 @@ class CloudSender:
         self.outbox = CloudOutbox(data_dir)
         self.last_error = None
 
-    def stage(self, event_id, facts):
-        if not self.outbox.stage(event_id, facts):
+    def stage(self, event_id, facts, topic=TOPIC):
+        if not self.outbox.stage(event_id, facts, topic):
             self.logger.warning("Codex 云中继消息 %s 超过 128 KiB。", event_id)
+            return False
+        return True
 
     async def run(self):
         headers = {

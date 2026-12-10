@@ -520,6 +520,7 @@ def plugin_module():
         "astrbot",
         "astrbot.api",
         "astrbot.api.event",
+        "astrbot.api.message_components",
         "astrbot.api.star",
         "astrbot.core",
         "astrbot.core.agent",
@@ -538,6 +539,7 @@ def plugin_module():
     modules["astrbot.api.event"].filter = Filter()
     modules["astrbot.api.event"].AstrMessageEvent = object
     modules["astrbot.api.event"].MessageChain = Mock
+    modules["astrbot.api.message_components"].File = Mock
 
     class Star:
         def __init__(self, context):
@@ -737,6 +739,7 @@ class PluginTests(unittest.IsolatedAsyncioTestCase):
             last_scan=None, last_error=None, thread_count=0, unavailable_hosts=[]
         )
         self.event = Mock()
+        self.event.get_extra.return_value = None
         self.event.is_private_chat.return_value = True
         self.event.is_admin.return_value = True
         self.event.unified_msg_origin = "wechat:FriendMessage:admin"
@@ -744,6 +747,46 @@ class PluginTests(unittest.IsolatedAsyncioTestCase):
     async def asyncTearDown(self):
         await self.plugin.terminate()
         self.temp.cleanup()
+
+    async def test_device_result_routes_to_origin_once_with_real_file(self):
+        from artifacts import encode_files
+
+        adapter = types.SimpleNamespace(
+            publisher_key="configured", consumer_key="configured",
+            device_routes={"laptop": {"inbox": "laptop-inbox", "label": "笔记本"}},
+        )
+        self.plugin.context.get_registered_star.return_value = types.SimpleNamespace(
+            activated=True, star_cls=adapter,
+        )
+        receipt = self.plugin.enqueue_remote(self.event, "做个计时器", "laptop")
+        job_id = receipt["id"]
+        source = self.plugin.data_dir / "index.html"
+        source.write_text("<p>计时器</p>", encoding="utf-8")
+        event = {
+            "topic": "codex.task.update", "source": "laptop",
+            "event_id": f"codex-update:{job_id}",
+            "payload": {"job_id": job_id, "state": "completed",
+                        "result": "做好了", "thread_id": "remote-chat",
+                        "artifacts": encode_files([source])},
+        }
+        self.assertFalse(await self.plugin.receive_cloud_event({**event, "source": "another-device"}))
+        self.assertTrue(await self.plugin.receive_cloud_event(event))
+        self.assertTrue(await self.plugin.receive_cloud_event(event))
+        reply = self.plugin.store.next_reply()
+        self.assertEqual(reply["thread_id"], "remote-chat")
+        self.assertEqual(reply["reply_to"], self.event.unified_msg_origin)
+        await self.plugin.deliver(reply)
+        self.assertIsNone(self.plugin.store.next_reply())
+        queued = self.plugin.context.get_event_queue.return_value.get_nowait()
+        self.assertFalse(queued.payload["is_user_message"])
+        self.assertEqual(queued.payload["data"]["artifacts"][0]["name"], "index.html")
+        self.plugin.context.send_message = AsyncMock(return_value=True)
+        self.event.unified_msg_origin = "wechat:FriendMessage:other"
+        await self.plugin.codex_artifact(self.event, job_id)
+        self.plugin.context.send_message.assert_not_awaited()
+        self.event.unified_msg_origin = reply["reply_to"]
+        self.assertIn("index.html", await self.plugin.codex_artifact(self.event, job_id))
+        self.plugin.context.send_message.assert_awaited_once()
 
     async def test_administrator_private_only_and_pair_scope(self):
         self.assertTrue(self.plugin.is_operator(self.event))
