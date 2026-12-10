@@ -24,7 +24,7 @@ async def dispatch_desktop(desktop, chats, store, job):
             {
                 "threadId": job["thread_id"],
                 "hostId": host,
-                "prompt": job["prompt"],
+                "prompt": forward_prompt(job["prompt"]),
             },
         )
         store.dispatch(job["id"], job["thread_id"], host)
@@ -35,7 +35,7 @@ async def dispatch_desktop(desktop, chats, store, job):
         else await chats.project_target(job["cwd"])
     )
     receipt = await desktop.call(
-        "create_thread", {"prompt": job["prompt"], "target": target}
+        "create_thread", {"prompt": forward_prompt(job["prompt"]), "target": target}
     )
     if not receipt.get("threadId"):
         raise DesktopError("桌面未返回聊天 ID。执行尚未确认，未自动重发。")
