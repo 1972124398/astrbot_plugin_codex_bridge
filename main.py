@@ -3,6 +3,7 @@ from datetime import datetime
 import hmac
 import json
 import secrets
+import sqlite3
 from pathlib import Path
 import time
 
@@ -18,6 +19,7 @@ from .desktop import DesktopClient, DesktopError
 from .control import ChatControl, status_text
 from .reports import GlobalMonitor, ReportStore
 from .relay import AstrBotRelay
+from .cloud_outbox import CloudSender, TOPIC as CLOUD_REPORT_TOPIC
 from .protocol import task_frame, bridge_result, original_prompt, forward_prompt, LEISURE_HEADER
 from .settings import load_settings, save_routing
 from .interop import CompanionLink, event_kind, notice_ignored
@@ -65,9 +67,12 @@ class CodexBridge(Star):
         self.reports = None
         self.desktop = None
         self.relay = None
+        self.cloud = None
+        self.cloud_config_error = None
         self.delivering_report_to = None
 
     async def initialize(self):
+        self.cloud_config_error = None
         data_dir = Path(get_astrbot_plugin_data_path()) / PLUGIN_NAME
         self.data_dir = data_dir
         self.config_path = data_dir / "config.json"
@@ -77,7 +82,16 @@ class CodexBridge(Star):
         self.link.config = self.settings
         self.store = JobStore(data_dir)
         self.reports = ReportStore(data_dir)
-        self.relay = AstrBotRelay(self.context)
+        if self.settings["cloud_relay_url"]:
+            try:
+                self.cloud = CloudSender(
+                    data_dir, self.settings["cloud_relay_url"],
+                    self.settings["cloud_relay_key"], self.logger,
+                )
+            except (ValueError, OSError, sqlite3.Error) as exc:
+                self.cloud_config_error = type(exc).__name__
+                self.logger.warning("Codex 云中继未启用（%s）。", self.cloud_config_error)
+        self.relay = AstrBotRelay(self.context, cloud=self.cloud)
         self.desktop = DesktopClient(self.settings)
         self.chats = ChatControl(
             self.desktop,
@@ -120,6 +134,8 @@ class CodexBridge(Star):
             ]
             if self.settings["monitor_enabled"]:
                 self.tasks.append(asyncio.create_task(self.run_monitor()))
+            if self.cloud:
+                self.tasks.append(asyncio.create_task(self.cloud.run(), name="codex-cloud-outbox"))
         except BaseException:
             await self.terminate()
             raise
@@ -136,6 +152,9 @@ class CodexBridge(Star):
             task.cancel()
         await asyncio.gather(*self.tasks, return_exceptions=True)
         self.tasks = []
+        if self.cloud:
+            self.cloud.outbox.db.close()
+            self.cloud = None
         if self.runner:
             await self.runner.cleanup()
         if self.store:
@@ -192,6 +211,11 @@ class CodexBridge(Star):
                 "report_delivery": self.reports.delivery_counts(),
                 "event_handoff": "astrbot_event_queue",
                 "event_handoff_error": self.relay.last_error if self.relay else None,
+                "cloud_relay": {
+                    "enabled": self.cloud is not None,
+                    "error": self.cloud.last_error if self.cloud else self.cloud_config_error,
+                    **(self.cloud.outbox.counts() if self.cloud else {}),
+                },
             }
         )
 
@@ -340,6 +364,23 @@ class CodexBridge(Star):
                 "recipient": "AstrBot",
             },
             status=202,
+        )
+
+    async def receive_cloud_event(self, event, session=""):
+        """Accept Codex reports from the relay through the existing local event pipeline."""
+        if event.get("topic") != CLOUD_REPORT_TOPIC or self.store is None:
+            return False
+        session = session or self.settings.get("notification_session", "")
+        if not session:
+            return False
+        facts = event.get("payload")
+        if not isinstance(facts, dict) or facts.get("kind") not in (
+            "task_progress", "task_result", "codex_notice"
+        ):
+            return False
+        return await self.relay.publish(
+            session, {**facts, "relay_source": event["source"]},
+            "cloud:" + event["source"] + ":" + event["event_id"], mirror=False,
         )
 
     async def deliver(self, job):

@@ -21,6 +21,8 @@ DEFAULTS = {
     "desktop_url": "",
     "desktop_token": "",
     "desktop_timeout_seconds": 45,
+    "cloud_relay_url": "",
+    "cloud_relay_key": "",
     "monitor_enabled": True,
     "monitor_interval_seconds": 15,
     "progress_interval_seconds": 60,

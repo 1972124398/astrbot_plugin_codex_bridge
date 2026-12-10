@@ -123,6 +123,29 @@ class RelayTests(unittest.IsolatedAsyncioTestCase):
         context.llm_generate.assert_not_called()
         context.send_message.assert_not_called()
 
+    async def test_optional_mirror_uses_local_only_for_received_cloud_reports(self):
+        context = Mock()
+        queue = asyncio.Queue()
+        context.get_event_queue.return_value = queue
+        cloud = Mock()
+        relay = AstrBotRelay(context, lambda *args: types.SimpleNamespace(), cloud=cloud)
+        facts = {"kind": "codex_notice", "content": "结果"}
+        self.assertTrue(await relay.publish("admin", facts, "local"))
+        self.assertTrue(await relay.publish("admin", facts, "remote", mirror=False))
+        cloud.stage.assert_called_once_with("local", facts)
+        self.assertEqual(queue.qsize(), 2)
+
+    async def test_cloud_storage_failure_does_not_hold_up_local_delivery(self):
+        context = Mock()
+        queue = asyncio.Queue()
+        context.get_event_queue.return_value = queue
+        cloud = Mock()
+        cloud.stage.side_effect = OSError("disk")
+        relay = AstrBotRelay(context, lambda *args: types.SimpleNamespace(), cloud=cloud)
+        self.assertTrue(await relay.publish("admin", {"kind": "codex_notice"}, "local"))
+        self.assertEqual(queue.qsize(), 1)
+        cloud.logger.warning.assert_called_once()
+
     async def test_envelope_is_background_data_with_no_user_impersonation(self):
         payload = event_payload(
             "id", {"kind": "task_progress", "progress": {"turn_status": "inProgress"}}
