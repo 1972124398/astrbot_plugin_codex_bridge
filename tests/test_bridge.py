@@ -634,7 +634,10 @@ class PluginTests(unittest.IsolatedAsyncioTestCase):
         self.plugin.settings.update(backend="app_server", cwd=str(self.plugin.data_dir))
         receipt = self.start_hobby()
         job = self.plugin.store.get(receipt["id"])
-        self.assertEqual(Path(job["cwd"]).parent, self.plugin.data_dir / "leisure")
+        self.assertEqual(
+            Path(job["cwd"]).resolve().parent,
+            (self.plugin.data_dir / "leisure").resolve(),
+        )
         self.assertTrue(Path(job["cwd"]).is_dir())
         self.assertIsNone(job["thread_id"])
 
