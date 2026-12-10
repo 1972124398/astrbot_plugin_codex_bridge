@@ -120,6 +120,18 @@
     "hint": "通常无需修改，留用默认设置即可。",
     "invisible": true
   },
+  "cloud_relay_url": {
+    "description": "可选云中继地址",
+    "type": "string",
+    "default": "",
+    "hint": "保留本机汇报，并另发一份到此 HTTPS 入口。只想走本机时留空。"
+  },
+  "cloud_relay_key": {
+    "description": "云中继发布凭据",
+    "type": "string",
+    "default": "",
+    "hint": "填写云端签发的 codex.report 发布凭据。"
+  },
   "monitor_enabled": {
     "description": "转交 Codex 全局任务状态",
     "type": "bool",

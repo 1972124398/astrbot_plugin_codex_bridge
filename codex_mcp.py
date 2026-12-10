@@ -8,6 +8,8 @@ from mcp.server.fastmcp import FastMCP
 from mcp.types import ToolAnnotations
 
 from bridge import BRIDGE_HOST, BRIDGE_PORT, CALLBACK_TOKEN_FILE
+from cloud_outbox import CloudOutbox
+from cloud_reporter import stage_notice
 
 server = FastMCP("astrbot-codex-bridge")
 read = ToolAnnotations(
@@ -52,12 +54,22 @@ def request(route, body=None):
 @server.tool(annotations=read)
 def astrbot_status() -> dict:
     """Read live AstrBot/Codex bridge status."""
+    if cloud_dir := os.environ.get("ASTRBOT_CODEX_CLOUD_REPORT_DIR"):
+        outbox = CloudOutbox(Path(cloud_dir))
+        try:
+            return {"mode": "cloud", "outbox": outbox.counts()}
+        finally:
+            outbox.db.close()
     return request("/status")
 
 
 @server.tool()
 def astrbot_notify(message: str, session: str = "") -> dict:
     """Hand a Codex result to AstrBot as a background event for the paired conversation. AstrBot controls any reply and further actions; acceptance does not mean a user message was sent."""
+    if cloud_dir := os.environ.get("ASTRBOT_CODEX_CLOUD_REPORT_DIR"):
+        if session:
+            raise ValueError("云端汇报会话由接收端 AstrBot 配置。")
+        return stage_notice(Path(cloud_dir), message)
     payload = {"message": message}
     if session:
         payload["session"] = session

@@ -59,20 +59,28 @@ def make_event(context, session, payload):
 
 
 class AstrBotRelay:
-    def __init__(self, context, factory=None):
+    def __init__(self, context, factory=None, *, cloud=None):
         self.context = context
         self.factory = factory or make_event
+        self.cloud = cloud
         self.last_error = None
 
     def owns(self, event):
         return getattr(event, "_codex_bridge_origin", None) is self
 
-    async def publish(self, session, facts, event_id):
+    async def publish(self, session, facts, event_id, *, mirror=True):
         try:
             # Also drain empty progress already queued by an older version.
             if facts.get("kind") == "task_progress" and not reportable_progress(facts.get("progress") or {}):
                 self.last_error = None
                 return True
+            if mirror and self.cloud:
+                try:
+                    self.cloud.stage(event_id, facts)
+                except Exception as exc:
+                    self.cloud.logger.warning(
+                        "Codex 云中继无法写入发件箱（%s）。", type(exc).__name__
+                    )
             payload = event_payload(event_id, facts)
             event = self.factory(self.context, session, payload)
             event._codex_bridge_origin = self

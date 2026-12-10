@@ -13,6 +13,8 @@ FILES = [
     "desktop.py",
     "control.py",
     "relay.py",
+    "cloud_outbox.py",
+    "cloud_reporter.py",
     "protocol.py",
     "settings.py",
     "reports.py",

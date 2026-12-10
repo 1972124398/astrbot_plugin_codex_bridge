@@ -243,13 +243,16 @@ class DesktopClient:
     async def all_threads(self):
         recent = await self.call("list_threads", {"limit": 50})
         rows = recent.get("pinnedThreads", []) + recent.get("threads", [])
+        local_only = self.settings.get("desktop_local_only", False)
+        if local_only:
+            rows = [row for row in rows if row.get("hostId", "local") == "local"]
         # Discover connected hosts through both sidebar entries and saved projects.
         hosts = {
             "local",
             *[r.get("hostId", "local") for r in rows if r.get("kind") == "codex"],
         }
         unavailable = list(recent.get("unavailableHosts", []))
-        if "list_projects" in self.catalog:
+        if not local_only and "list_projects" in self.catalog:
             try:
                 projects = await self.call("list_projects", {})
                 for project in projects.get("projects", []):
